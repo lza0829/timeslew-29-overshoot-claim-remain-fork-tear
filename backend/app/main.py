@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.config import PROJECT_NAME
-from app.routers import align, devices, drifts, rules, sources, stamps, steps, slews, syncs
+from app.routers import align, audit, devices, drifts, rules, sources, stamps, steps, slews, syncs
 from app.routers.slews import SlewFault
 from app.seed import seed_if_empty
 
@@ -11,7 +11,7 @@ seed_if_empty()
 
 app = FastAPI(title=PROJECT_NAME)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-for mod in (devices, sources, syncs, steps, slews, stamps, drifts, align, rules):
+for mod in (devices, sources, syncs, steps, slews, stamps, drifts, align, audit, rules):
     app.include_router(mod.router, prefix="/api")
 
 

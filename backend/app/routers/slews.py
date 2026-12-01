@@ -66,8 +66,8 @@ def _panel_slew_impl(ticket_id: int, body: SlewTick):
         cur = conn.execute(
             """
             INSERT INTO slew_runs
-                (ticket_id, rate_ppm, remain_ms, apply_ms, delta_ms, branch, overshoot, at, result)
-            VALUES (?,?,?,?,?,?,?,?,?)
+                (ticket_id, rate_ppm, remain_ms, apply_ms, delta_ms, branch, overshoot, local_after_ms, at, result)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 ticket_id,
@@ -77,6 +77,7 @@ def _panel_slew_impl(ticket_id: int, body: SlewTick):
                 plan.delta_ms,
                 plan.branch,
                 1 if plan.overshoot else 0,
+                plan.new_local,
                 now_iso(),
                 plan.branch,
             ),

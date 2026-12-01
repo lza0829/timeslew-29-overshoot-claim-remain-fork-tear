@@ -3,8 +3,7 @@ from fastapi import APIRouter
 from app.db import db
 from app.services.common import now_iso, row_to_dict
 from app.services import over_shade
-from app.services import over_shade_ledger
-from app.services import over_shade_panel
+from app.services import ov29_audit
 
 router = APIRouter(tags=["对读屏"])
 
@@ -25,6 +24,7 @@ def _panel_align_impl():
             )
         # 校时单旁读：把「剩余 / local 越界关系 / 过冲色」摊到同一行，读侧可独立复核
         local_by_id = {d["id"]: d["local_ms"] for d in devices}
+        audit_by_tid = {row["单号"]: row for row in ov29_audit.audit(conn)["tickets"]}
         for t in tickets:
             cur_local = local_by_id.get(t["device_id"])
             if cur_local is None:
@@ -35,6 +35,9 @@ def _panel_align_impl():
             relation, overshot = _classify_relation(t, remain, conn)
             t["越界关系"] = relation
             t["过冲"] = overshot
+            # OV-29：把对账行按单号并到这一行；未对齐项在「对读剩余」格旁独立可见
+            if t["id"] in audit_by_tid:
+                t["超拧对账"] = audit_by_tid[t["id"]]
         return {
             "设备": devices,
             "源钟": sources,
@@ -72,9 +75,11 @@ def _classify_relation(t: dict, remain: int, conn):
         return "未达目标", False
     return "越过目标", True
 
+
 @router.get("/对读")
 def align_view():
     out = _panel_align_impl()
     with db() as _sc:
-        return over_shade_panel.panel_align_overlay(over_shade_ledger.shadow_align_counts(over_shade.overlay_overview(out, _sc)), _sc)
-
+        out = over_shade.overlay_overview(out, _sc)
+        out["超拧审计"] = ov29_audit.audit(_sc)
+        return out

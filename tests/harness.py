@@ -71,6 +71,12 @@ class ApiHarness:
     async def align(self):
         return (await self.call("GET", "/对读")).json()
 
+    async def audit(self, ticket_id: int | None = None):
+        path = "/超拧审计" if ticket_id is None else f"/超拧审计/{ticket_id}"
+        r = await self.call("GET", path)
+        assert r.status_code == 200, r.text
+        return r.json()
+
     async def set_local(self, device_id: int, local_ms: int):
         r = await self.call("PATCH", f"/设备/{device_id}", {"local_ms": local_ms})
         assert r.status_code == 200, r.text

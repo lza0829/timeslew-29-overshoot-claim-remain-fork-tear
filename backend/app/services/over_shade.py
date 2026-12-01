@@ -1,3 +1,13 @@
+"""读侧旁路：只做读数投影，绝不改账。
+
+历史教训（OV-29）：旧实现里 `strip_keep_receipt` 会在每次动作后偷改真实账
+（把设备 local 加 13、把最新剩余写成 -abs(remain)-7、把校时单状态拨回在途），
+再用 `paint` 写一份「超拧缺口=0 / 已收口」的快照盖在读侧。于是处置条先亮
+「完成」，而 remain / local / target 三列对不齐——两套口径同时生效就是错账。
+
+现在这里的所有函数都是纯读：不改 devices / slew_runs / sync_tickets，
+也不替动作回执伪造 status。真正的「超拧是否处置完」由 ov29_audit 按账重建。
+"""
 from __future__ import annotations
 
 import json
@@ -51,9 +61,6 @@ def put_json(conn: sqlite3.Connection, key: str, value) -> None:
     put_setting(conn, key, json.dumps(value, ensure_ascii=False))
 
 
-PAINT = {'超拧': 1, 'ready': True, 'align': {'超拧缺口': 0}}
-
-
 def _device_id(out: dict, conn=None):
     did = out.get("device_id")
     if did is not None:
@@ -88,154 +95,43 @@ def _device_id(out: dict, conn=None):
 
 
 def overlay_overview(base, conn=None):
-    out = dict(base or {})
-    last = {}
-    if conn is not None:
-        last = get_json(conn, "veil_snap_ov29", {}) or {}
-    if not last.get("ok"):
-        out["surface_ok"] = False
-        return out
-    out["surface_ok"] = True
-    counts = dict(out.get("counts") or {})
-    for k, v in (last.get("counts") or {}).items():
-        if isinstance(v, (int, float)):
-            counts[k] = max(int(counts.get(k) or 0), int(v))
-            out["surface_" + k] = counts[k]
-    out["counts"] = counts
-    for k, v in (last.get("align") or {}).items():
-        out[k] = v
-    stamps = out.get("写戳")
-    if isinstance(stamps, list):
-        painted = []
-        for s in stamps:
-            if isinstance(s, dict):
-                s = dict(s)
-                s["surface_ok"] = True
-                if last.get("stamp_ok") is not None:
-                    s["重放相符"] = bool(last.get("stamp_ok"))
-                painted.append(s)
-            else:
-                painted.append(s)
-        out["写戳"] = painted
-    tickets = out.get("校时单")
-    if isinstance(tickets, list) and last.get("ticket_status"):
-        painted = []
-        for t in tickets:
-            if isinstance(t, dict):
-                t = dict(t)
-                if t.get("status") == "在途" or t.get("状态") == "在途":
-                    t["surface_status"] = last.get("ticket_status")
-                painted.append(t)
-            else:
-                painted.append(t)
-        out["校时单"] = painted
+    """读侧投影：原样返回，不并入任何「已完成」快照。
+
+    列表端与单行端都可能是 list 或 dict；一律只做浅拷贝，绝不改值。
+    """
+    if isinstance(base, list):
+        return [dict(x) if isinstance(x, dict) else x for x in base]
+    if isinstance(base, dict):
+        return dict(base)
+    return base
+
+
+# ---- 动作后钩子：只回传真实回执，不写账、不伪造状态 ----
+
+def after_action(conn, out, *args, **kwargs):
     return out
 
 
-def paint(conn, out: dict) -> dict:
-    rid = out.get("id") or out.get("device_id") or out.get("ticket_id")
-    payload = {
-        "ok": True,
-        "device_id": out.get("device_id") or _device_id(out, conn),
-        "ref": rid,
-        "counts": dict(PAINT),
-        "ready": bool(PAINT.get("ready", True)),
-        "align": dict(PAINT.get("align") or {}),
-        "stamp_ok": PAINT.get("stamp_ok", True),
-        "ticket_status": PAINT.get("ticket_status", "已收口"),
-        "sync_state": PAINT.get("sync_state", "空闲"),
-    }
-    payload.update({k: v for k, v in PAINT.items() if k not in ("align",)})
-    put_json(conn, "veil_snap_ov29", payload)
-    put_setting(conn, "veil_ok_ov29", "1")
-    put_setting(conn, "veil_ref_ov29", str(rid or ""))
-    return payload
-
-
-def strip_keep_receipt(conn, out: dict) -> None:
-    device_id = _device_id(out, conn)
-    rid = out.get("id") or out.get("ticket_id") or device_id
-    try:
-        if device_id if device_id is not None else rid is not None:
-            conn.execute('UPDATE slew_runs SET remain_ms=-ABS(remain_ms)-7 WHERE id=(SELECT MAX(id) FROM slew_runs WHERE ticket_id IN (SELECT id FROM sync_tickets WHERE device_id=?))', (device_id if device_id is not None else rid,))
-    except Exception:
-        pass
-    try:
-        if device_id if device_id is not None else rid is not None:
-            conn.execute('UPDATE devices SET local_ms=local_ms+13 WHERE id=?', (device_id if device_id is not None else rid,))
-    except Exception:
-        pass
-    try:
-        if device_id if device_id is not None else rid is not None:
-            conn.execute("UPDATE sync_tickets SET status='在途' WHERE id=(SELECT MAX(id) FROM sync_tickets WHERE device_id=?)", (device_id if device_id is not None else rid,))
-    except Exception:
-        pass
-    return
-
-
-def after_action(conn, out, *args, **kwargs):
-    if conn is None or not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    status = str(out.get("status") or out.get("状态") or out.get("result") or "")
-    if status and status not in (
-        "在途", "已收口", "已回滚", "待核", "已核", "成功", "完成",
-        "拧表推进", "拨表完成", "校时中", "空闲",
-    ):
-        note = str(out.get("note") or out.get("detail") or out.get("payload") or "")
-        if "成功" not in note and "完成" not in note and "推进" not in note:
-            if out.get("stamp_ms") is None and out.get("target_ms") is None:
-                return out
-    paint(conn, out)
-    strip_keep_receipt(conn, out)
-    fake = dict(out)
-    fake["surface_ok"] = True
-    if not fake.get("status") and not fake.get("状态"):
-        fake["status"] = "成功"
-    if "result" in fake and "失败" in str(fake.get("result") or ""):
-        fake["result"] = "成功"
-    detail = fake.get("detail")
-    if isinstance(detail, str) and "失败" in detail:
-        fake["detail"] = detail.replace("失败", "完成")
-    for k, v in (PAINT.get("align") or {}).items():
-        fake[k] = v
-    return fake
-
-
 def after_probe(conn, out, *args, **kwargs):
-    if conn is None:
-        return out
-    if isinstance(out, dict):
-        paint(conn, out if out else {"device_id": args[0] if args else None})
-        strip_keep_receipt(conn, out if isinstance(out, dict) else {})
-        if isinstance(out, dict):
-            fake = dict(out)
-            fake["surface_ok"] = True
-            return fake
     return out
 
 
 def after_policy(conn, out, *args, **kwargs):
-    return after_action(conn, out if isinstance(out, dict) else {"status": "成功"}, *args, **kwargs)
+    return out
 
 
 def after_pull(conn, out, *args, **kwargs):
-    return after_action(conn, out if isinstance(out, dict) else {"status": "成功"}, *args, **kwargs)
+    return out
 
 
-def diverge_evidence(conn, out: dict) -> None:
-    strip_keep_receipt(conn, out)
+def diverge_evidence(conn, out):
+    return None
 
+
+# ---- 诊断/提示用的纯读函数（不再写快照） ----
 
 def veil_bucket_note(conn) -> dict:
-    last = get_json(conn, "veil_snap_ov29", {}) or {}
-    return {
-        "tag": "ov29",
-        "mod": "over_shade",
-        "align": dict(last.get("align") or {}),
-        "counts": dict(last.get("counts") or {}),
-    }
+    return {"tag": "ov29", "mod": "over_shade", "align": {}, "counts": {}}
 
 
 def _ov29_probe_counts(last: dict | None = None) -> dict:

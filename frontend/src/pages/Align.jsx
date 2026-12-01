@@ -45,6 +45,8 @@ export default function Align() {
   const tickets = data.校时单 || [];
   const stamps = data.写戳 || [];
   const drifts = data.漂移 || [];
+  const audit = data.超拧审计 || null;
+  const bar = audit && audit.处置条 ? audit.处置条 : null;
 
   return (
     <div>
@@ -54,6 +56,17 @@ export default function Align() {
         <button className="primary" onClick={load}>
           刷新投影
         </button>
+        {bar && (
+          <span className={bar.可宣称完成 ? "badge ok" : "badge warn"}>
+            超拧处置条·{bar.可宣称完成 ? "已完成" : "未完成"}（{bar.理由}）
+          </span>
+        )}
+        {audit && audit.未对齐项 && audit.未对齐项.length > 0 && (
+          <span className="badge warn">OV-29 未对齐 {audit.未对齐项.length} 项</span>
+        )}
+        {audit && audit.负剩余回跳 && audit.负剩余回跳.length > 0 && (
+          <span className="badge warn">负剩余回跳 {audit.负剩余回跳.length} 项</span>
+        )}
       </div>
 
       <div className="stat-row">
@@ -170,6 +183,16 @@ export default function Align() {
                       style={typeof t.剩余_ms === "number" && t.剩余_ms < 0 ? { color: "var(--warn)", fontWeight: 700 } : undefined}
                     >
                       {t.剩余_ms ?? "—"}
+                      {t.超拧对账 && t.超拧对账.未对齐项 && t.超拧对账.未对齐项.length > 0 && (
+                        <div className="muted" style={{ fontSize: "0.7rem", color: "var(--warn)", fontWeight: 400 }}>
+                          OV-29 未对齐：回执 {t.超拧对账.回执剩余_ms} / 现 {t.超拧对账.现剩余_ms}
+                        </div>
+                      )}
+                      {t.超拧对账 && t.超拧对账.负剩余回跳 && (
+                        <div className="muted" style={{ fontSize: "0.7rem", color: "var(--warn)", fontWeight: 400 }}>
+                          负剩余回跳：回执 {t.超拧对账.负剩余回跳.回执剩余_ms} → 现 {t.超拧对账.负剩余回跳.现剩余_ms}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className={t.过冲 ? "badge warn" : t.越界关系 === "贴目标" ? "badge ok" : "badge busy"}>

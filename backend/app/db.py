@@ -54,6 +54,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           locked_offset_ms INTEGER,
           opened_at TEXT NOT NULL,
           closed_at TEXT,
+          closed_local_ms INTEGER,
           detail TEXT,
           FOREIGN KEY(device_id) REFERENCES devices(id),
           FOREIGN KEY(source_id) REFERENCES sources(id)
@@ -76,6 +77,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           delta_ms INTEGER NOT NULL DEFAULT 0,
           branch TEXT NOT NULL DEFAULT '',
           overshoot INTEGER NOT NULL DEFAULT 0,
+          local_after_ms INTEGER,
           at TEXT NOT NULL,
           result TEXT NOT NULL,
           FOREIGN KEY(ticket_id) REFERENCES sync_tickets(id)
@@ -125,6 +127,14 @@ _SLEW_COLUMNS = {
     "delta_ms": "INTEGER NOT NULL DEFAULT 0",
     "branch": "TEXT NOT NULL DEFAULT ''",
     "overshoot": "INTEGER NOT NULL DEFAULT 0",
+    # 拧后 local 快照：让每条超拧回执自带「remain == target - local」可独立核对，
+    # 不随设备后来被别的单拧动而误报。
+    "local_after_ms": "INTEGER",
+}
+
+_TICKET_COLUMNS = {
+    # 收口时 local 快照：收口不清账，收口当下的 remain 必须留在账上可核。
+    "closed_local_ms": "INTEGER",
 }
 
 
@@ -133,3 +143,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     for name, decl in _SLEW_COLUMNS.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE slew_runs ADD COLUMN {name} {decl}")
+    tcols = {r["name"] for r in conn.execute("PRAGMA table_info(sync_tickets)").fetchall()}
+    for name, decl in _TICKET_COLUMNS.items():
+        if name not in tcols:
+            conn.execute(f"ALTER TABLE sync_tickets ADD COLUMN {name} {decl}")

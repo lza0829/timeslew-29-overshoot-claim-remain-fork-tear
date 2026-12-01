@@ -69,9 +69,11 @@ def _panel_close_impl(ticket_id: int):
             raise HTTPException(404, "校时单不存在")
         if t["status"] != "在途":
             raise HTTPException(409, "校时单不在途")
+        # 收口不清账：把收口当下的 local 快照钉进单里，remain 仍按 target-local 可核
+        d = conn.execute("SELECT local_ms FROM devices WHERE id=?", (t["device_id"],)).fetchone()
         conn.execute(
-            "UPDATE sync_tickets SET status=?, closed_at=? WHERE id=?",
-            ("已收口", now_iso(), ticket_id),
+            "UPDATE sync_tickets SET status=?, closed_at=?, closed_local_ms=? WHERE id=?",
+            ("已收口", now_iso(), d["local_ms"] if d else None, ticket_id),
         )
         conn.execute("UPDATE devices SET sync_state=? WHERE id=?", ("空闲", t["device_id"]))
         return row_to_dict(conn.execute("SELECT * FROM sync_tickets WHERE id=?", (ticket_id,)).fetchone())

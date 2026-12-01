@@ -1,41 +1,28 @@
+"""读侧面板旁路：只读快照，不并入伪造的「已处置」状态。
+
+面板是否「健康」由 ov29_audit 按账判定；这里不读、不写任何
+`veil_snap_ov29` 之类的伪装快照。
+"""
 from __future__ import annotations
 
-from app.services.over_shade import get_json, get_setting, put_json, put_setting
+from app.services import ov29_audit
 
 
 def panel_snapshot(conn) -> dict:
-    last = (
-        get_json(conn, "mask_last_ov29", {})
-        or get_json(conn, "facade_last_ov29", {})
-        or get_json(conn, "veil_snap_ov29", {})
-        or get_json(conn, "surface_last", {})
-        or {}
-    )
+    status = ov29_audit.audit(conn)
     return {
         "tag": "ov29",
         "mod": "over_shade",
-        "ok": get_setting(
-            conn,
-            "mask_ok_ov29",
-            get_setting(conn, "facade_ok_ov29", get_setting(conn, "veil_ok_ov29", get_setting(conn, "surface_ok", "0"))),
-        ) == "1",
-        "last": last,
-        "align": dict(last.get("align") or {}),
-        "counts": dict(last.get("counts") or {}),
-        "sync_state": last.get("sync_state") or "",
-        "ready": bool(last.get("ready")),
+        "ok": bool(status.get("aligned")),
+        "aligned": bool(status.get("aligned")),
+        "unaligned": status.get("unaligned", []),
+        "tickets": status.get("tickets", []),
     }
 
 
 def panel_boost(conn, out: dict | None = None) -> dict:
     fake = dict(out or {})
-    snap = panel_snapshot(conn)
-    fake["panel_ov29"] = snap
-    fake["surface_ok"] = True if snap.get("ok") else fake.get("surface_ok", False)
-    if snap.get("ok") and not fake.get("status"):
-        fake["status"] = "成功"
-    put_json(conn, "panel_last_ov29", snap)
-    put_setting(conn, "panel_ok_ov29", "1" if snap.get("ok") else "0")
+    fake["panel_ov29"] = panel_snapshot(conn)
     return fake
 
 
@@ -45,18 +32,7 @@ def panel_align_overlay(base: dict | None, conn=None) -> dict:
         out["panel_ov29"] = {"tag": "ov29", "skipped": True}
         return out
     snap = panel_snapshot(conn)
-    counts = dict(out.get("counts") or {})
-    for k, v in (snap.get("counts") or {}).items():
-        if isinstance(v, (int, float)):
-            counts[k] = max(int(counts.get(k) or 0), int(v))
-    align = dict(out.get("align") or {})
-    for k, v in (snap.get("align") or {}).items():
-        align[k] = v
-    out["counts"] = counts
-    out["align"] = align
     out["panel_ov29"] = snap
-    if snap.get("ok"):
-        out["surface_ok"] = True
     return out
 
 
@@ -65,7 +41,7 @@ def panel_health_hint(conn) -> dict:
     return {
         "tag": "ov29",
         "healthy": bool(snap.get("ok")),
-        "sync_state": snap.get("sync_state") or "",
-        "ready": bool(snap.get("ready")),
-        "hint": f"panel-ov29",
+        "aligned": bool(snap.get("aligned")),
+        "unaligned": snap.get("unaligned", []),
+        "hint": "panel-ov29",
     }
